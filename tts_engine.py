@@ -57,6 +57,9 @@ MAX_TEXT = 300
 #: Сколько миллисекунд ``say()`` имеет права занимать в GUI-потоке.
 #: Значение проверяет ``tools/features_check.py`` (test_tts_nonblocking).
 CALL_BUDGET_MS = 50.0
+#: Сколько ждать поток синтеза. pyttsx3 при сбое не отвечает вовсе, и без
+#: таймаута очередь речи вставала бы навсегда (звука больше нет).
+SYNTH_TIMEOUT = 15.0
 
 #: Пауза опроса очереди в рабочем потоке: короткая, чтобы речь стартовала сразу.
 _IDLE_WAIT = 0.05
@@ -165,7 +168,6 @@ class Speech:
         self._events: deque[tuple[str, str]] = deque(maxlen=50)
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._engine = None
         self._thread: threading.Thread | None = None
         self._speaking = False
         self._count = 0
@@ -244,6 +246,9 @@ class Speech:
                 self._warned = True
                 self._emit("WARN", theme.TTS_MISSING)
             return False
+        # Новая фраза важнее очереди: набранное десять раз подряд не должно
+        # звучать десятикратно. В очереди остаётся только последняя заявка.
+        self._drop_pending()
         self._queue.put_nowait(phrase)
         return True
 
@@ -257,18 +262,19 @@ class Speech:
         return False
 
     def stop(self) -> None:
-        """Сбросить очередь и оборвать текущую фразу."""
+        """Сбросить очередь: ещё не начатые фразы не будут сказаны."""
+        self._drop_pending()
+
+    def _drop_pending(self) -> None:
+        """Убрать из очереди всё, что рабочий поток ещё не взял."""
         while True:
             try:
-                self._queue.get_nowait()
+                item = self._queue.get_nowait()
             except queue.Empty:
                 break
-        engine = self._engine
-        if engine is not None:
-            try:
-                engine.stop()
-            except Exception:                 # noqa: BLE001
-                pass
+            if item is None:                  # метка конца работы — вернём назад
+                self._queue.put_nowait(None)
+                break
 
     def close(self) -> None:
         """Остановить поток. Окно вызывает это при закрытии."""
@@ -277,12 +283,6 @@ class Speech:
         thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=1.0)
-        engine, self._engine = self._engine, None
-        if engine is not None:
-            try:
-                engine.stop()
-            except Exception:                 # noqa: BLE001
-                pass
 
     # ------------------------------------------------------------ внутреннее
     def _emit(self, level: str, message: str) -> None:
@@ -316,20 +316,6 @@ class Speech:
             CoInitialize()
         except OSError:
             pass
-
-    def _ensure_engine(self, phrase: str = ""):
-        if self._engine is None:
-            import pyttsx3
-
-            engine = pyttsx3.init()
-            # Темп чуть выше системного: интерфейсные фразы короткие.
-            try:
-                engine.setProperty("rate", 175)
-            except Exception:                 # noqa: BLE001
-                pass
-            self._engine = engine
-        self._pick_voice(self._engine, phrase)
-        return self._engine
 
     @staticmethod
     def _pick_voice(engine, phrase: str) -> None:
@@ -379,14 +365,46 @@ class Speech:
                 self._speaking = False
 
     def _synth(self, phrase: str) -> Path:
-        """Синтез в wav с кэшем. Возвращает путь к файлу."""
+        """Синтез в wav с кэшем. Возвращает путь к файлу.
+
+        Каждая фраза синтезируется в своём коротком потоке со своим движком:
+        pyttsx3/SAPI5 во втором ``runAndWait`` в том же потоке не дожидается
+        конца потока и висит навсегда — «озвучено» уже есть, а звука и новых
+        фраз нет. Своими потоками проверено: по фразе на поток — все готовы.
+        """
         path = cache_path(phrase)
         if path.is_file() and path.stat().st_size > 1024:
             return path
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        engine = self._ensure_engine(phrase)
-        engine.save_to_file(phrase, str(path))
-        engine.runAndWait()
+
+        failed: list[BaseException] = []
+
+        def work() -> None:
+            try:
+                self._init_com()
+                import pyttsx3
+
+                engine = pyttsx3.init()
+                # Темп чуть выше системного: интерфейсные фразы короткие.
+                try:
+                    engine.setProperty("rate", 175)
+                except Exception:             # noqa: BLE001
+                    pass
+                self._pick_voice(engine, phrase)
+                engine.save_to_file(phrase, str(path))
+                engine.runAndWait()
+            except BaseException as exc:      # noqa: BLE001
+                failed.append(exc)
+
+        thread = threading.Thread(target=work, name="tts-synth", daemon=True)
+        thread.start()
+        thread.join(SYNTH_TIMEOUT)
+        if thread.is_alive():
+            raise TimeoutError(f"синтез не ответил за {SYNTH_TIMEOUT:.0f} с")
+        if failed:
+            raise failed[0]
+        if not path.is_file() or path.stat().st_size <= 1024:
+            raise RuntimeError("движок не записал wav")
         return path
 
     @staticmethod
@@ -406,6 +424,24 @@ class Speech:
 
     def _say_direct(self, phrase: str) -> None:
         """Запасной путь: если wav не записался — говорим напрямую движком."""
-        engine = self._ensure_engine(phrase)
-        engine.say(phrase)
-        engine.runAndWait()
+        failed: list[BaseException] = []
+
+        def work() -> None:
+            try:
+                self._init_com()
+                import pyttsx3
+
+                engine = pyttsx3.init()
+                self._pick_voice(engine, phrase)
+                engine.say(phrase)
+                engine.runAndWait()
+            except BaseException as exc:      # noqa: BLE001
+                failed.append(exc)
+
+        thread = threading.Thread(target=work, name="tts-say", daemon=True)
+        thread.start()
+        thread.join(SYNTH_TIMEOUT)
+        if thread.is_alive():
+            raise TimeoutError(f"речь не ответила за {SYNTH_TIMEOUT:.0f} с")
+        if failed:
+            raise failed[0]

@@ -111,35 +111,40 @@ def test_distortion_matches_percent() -> str:
     return "5/20/50 % совпадают с заявленными процентами"
 
 
-def test_distortion_covers_whole_row() -> str:
-    """Искажение относится ко всему ряду: 0 % — ровно оригинал, процент — масштаб шума.
+def test_distortion_written_to_tail() -> str:
+    """Искажение портит только записываемый хвост: история не переписывается.
 
-    Раньше шум дописывался только новым точкам, и после выбора «0 %» старый
-    шум оставался в кадре: выглядело так, будто искажение не убирается.
+    Включение процента не должно мгновенно делать шумным весь график —
+    то, что записано раньше, уже записано. Шум появляется на новых точках,
+    и только 0 % (выключить искажение) снимает шум со всего ряда.
     """
     model = PlotModel(n_points=512, distortion=0)
     model.generate("Sine")
+    model.advance(0.5)                     # +256 чистых точек
 
+    before = model.series.y[: model.series.size].copy()
     model.set_distortion(50)
-    model.advance(0.1)
-    rms50, _ = model.payload().diff_stats()
+    after = model.series.y[: model.series.size]
+    assert np.array_equal(after, before), "включение искажения переписало записанное"
 
+    # Новый отрезок пишется уже с шумом 50 %.
+    model.advance(0.5)
+    fresh = slice(before.size, model.series.size)
+    step = model.series.y[fresh] - model.series.clean[fresh]
+    written = float(np.std(step))
+    assert abs(written - 0.5) < 0.1, f"новый хвост с шумом {written:.2f}, ждали ~0.5"
+
+    # 0 % — «выключить искажение»: ряд снова ровно совпадает с оригиналом.
     model.set_distortion(0)
     payload = model.payload()
-    buf_y = model.series.y[: model.series.size]
-    buf_clean = model.series.clean[: model.series.size]
-    assert np.array_equal(buf_y, buf_clean), "при 0 % в кадре остался шум"
+    assert np.array_equal(model.series.y[: model.series.size],
+                          model.series.clean[: model.series.size]), \
+        "при 0 % в кадре остался шум"
     assert np.array_equal(payload.y, payload.clean()), "кадр при 0 % не совпал с оригиналом"
     rms0, peak0 = payload.diff_stats()
     assert rms0 == 0.0 and peak0 == 0.0, f"разница при 0 % не нулевая: {rms0}, {peak0}"
-
-    # Шум один и тот же, процент только масштабирует его.
-    model.set_distortion(25)
-    noise25 = model.series.y[: model.series.size] - buf_clean
-    model.set_distortion(50)
-    noise50 = model.series.y[: model.series.size] - buf_clean
-    assert np.allclose(noise50, 2.0 * noise25, atol=1e-9), "шум не масштабируется процентом"
-    return f"0 % → ровные нули, 50 % → RMS {rms50:.2f}, шум линеен по проценту"
+    return (f"старое не тронуто, новый хвост RMS {written:.2f}, "
+            f"0 % → ровные нули (разница {rms0:.1f})")
 
 
 def test_distortion_extends_range() -> str:
@@ -492,37 +497,35 @@ def test_tts_nonblocking() -> str:
 
 # ------------------------------------------------- речь → форма искажения
 def test_voice_envelope_shape() -> str:
-    """Контур фразы задаёт форму шума: 0 — тишина между слогами, 1 — громкий слог.
+    """Контур фразы задаёт форму шума в хвосте: 0 — тишина, 1 — громкий слог.
 
-    Проверяем не «шум изменился», а именно предсказуемую форму: в нулевой
+    Контур действует вперёд, как и процент: сначала фраза сказана, потом
+    записанные под неё точки получают шум по её громкости. В нулевой
     половине контура шума нет вовсе, в единичной — разброс равен проценту
-    искажения. Выключенный контур возвращает ровный шум, а 0 % остаётся
-    растянутым нулём независимо от речи.
+    искажения. Уже записанное контур не переписывает, а 0 % остаётся
+    ровным оригиналом независимо от речи.
     """
-    series = dm.GrowingSeries("Sine", n=1024, max_factor=1, distortion=50.0)
-    series.append(1024)
+    series = dm.GrowingSeries("Sine", n=128, max_factor=2, distortion=50.0)
     flat = series.y[: series.size] - series.clean[: series.size]
 
     envelope = np.concatenate([np.zeros(32), np.ones(32)])
     assert series.set_voice_envelope(envelope) is True, "контур не принят"
-    shaped = series.y[: series.size] - series.clean[: series.size]
-    half = series.size // 2
-    quiet = float(np.max(np.abs(shaped[: half // 2])))
-    loud = float(np.std(shaped[half:]))
+    old_noise = series.y[: series.size] - series.clean[: series.size]
+    assert np.array_equal(old_noise, flat), "контур переписал уже записанное"
+
+    size0 = series.size
+    series.append(1.0)                     # +128 точек уже под контуром
+    shaped = series.y[size0:] - series.clean[size0:]
+    quiet = float(np.max(np.abs(shaped[:50])))       # начало фразы — тишина
+    loud = float(np.std(shaped[80:]))                # вторая половина — слог
     assert quiet == 0.0, f"в тихой половине фразы остался шум {quiet:.3f}"
-    assert abs(loud - 0.5) < 0.08, f"в громкой половине разброс {loud:.3f}, ждали ~0.5"
-    assert not np.allclose(shaped, flat), "контур не изменил шум"
+    assert abs(loud - 0.5) < 0.1, f"в громкой половине разброс {loud:.3f}, ждали ~0.5"
 
-    series.set_voice_envelope(None)
-    restored = series.y[: series.size] - series.clean[: series.size]
-    assert np.allclose(restored, flat, atol=1e-9), "без речи шум не вернулся к ровному"
-
-    series.set_voice_envelope(envelope)
     series.set_distortion(0.0)
     assert np.array_equal(series.y[: series.size], series.clean[: series.size]), \
         "при 0 % речь добавила шум"
-    return (f"тихо {quiet:.3f}, громко {loud:.2f} (σ=0.5), "
-            f"без речи RMS {float(np.std(restored)):.2f}, 0 % — ровно оригинал")
+    return (f"старое не тронуто, тихо {quiet:.3f}, громко {loud:.2f} (σ=0.5), "
+            f"0 % — ровно оригинал")
 
 
 def test_voice_envelope_storage() -> str:
@@ -566,7 +569,7 @@ def main() -> int:
     check("Sine это синус", test_sine_is_sine)
     check("Sine без разрыва", test_sine_continuation)
     check("искажение = проценты", test_distortion_matches_percent)
-    check("искажение на весь ряд", test_distortion_covers_whole_row)
+    check("искажение пишется в хвост", test_distortion_written_to_tail)
     check("искажение расширяет Y", test_distortion_extends_range)
     check("три графика: режимы", test_grid_modes)
     check("три графика: без новых объектов", test_grid_reuses_artists)

@@ -81,6 +81,9 @@ MIN_HANDLE = 0.02
 #: Толщина линий: на маленьких осях она меньше, иначе шум сливается в пятно.
 LW_BIG = 1.0
 LW_SMALL = 0.8
+#: Оригинал рисуется чуть плотнее прочего: белая линия и так ярче синей,
+#: но на шуме тонкая нить рвётся на пиксели.
+LW_ORIG = 0.95
 
 
 def label_for(mode: str) -> str:
@@ -159,10 +162,10 @@ class ChartGrid:
         (self.line_dist,) = self._line(self.ax_dist, theme.DIST, LW_BIG, "искажение")
 
         self.ax_orig = self._axes(RECT_ORIG, "оригинал")
-        (self.line_orig,) = self._line(self.ax_orig, theme.ORIG, LW_SMALL, "оригинал")
+        (self.line_orig,) = self._line(self.ax_orig, theme.ORIG, LW_ORIG, "оригинал")
 
         self.ax_over = self._axes(RECT_OVER, "наложение")
-        (self.line_over_orig,) = self._line(self.ax_over, theme.ORIG, LW_SMALL, "оригинал")
+        (self.line_over_orig,) = self._line(self.ax_over, theme.ORIG, LW_ORIG, "оригинал")
         (self.line_over_dist,) = self._line(
             self.ax_over, theme.DIST, LW_SMALL, "искажение", zorder=4)
         # Полупрозрачная линия: при нулевом искажении ряды совпадают, и без
