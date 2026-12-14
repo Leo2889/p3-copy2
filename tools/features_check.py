@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -45,6 +46,7 @@ import chart_interactive
 import chart_live
 import signal_ml
 import theme
+import tts_engine
 import ui_dpi
 from chart_model import PlotModel
 
@@ -403,6 +405,91 @@ def test_metrics_table() -> str:
     return f"{len(lines)} строки таблицы, отчёт {len(report)} символов"
 
 
+# ------------------------------------------------------------------- речь
+def test_tts_available() -> str:
+    """Движок речи: либо синтез в кэш, либо честная подсказка вместо падения."""
+    header = (Path(tts_engine.__file__)).read_text(encoding="utf-8")[:400]
+    for line in ("# ЧТО ДЕЛАЕТ", "# ЗАВИСИТ ОТ", "# ИСПОЛЬЗУЮТ"):
+        assert line in header, f"в шапке tts_engine.py нет строки «{line}»"
+
+    assert tts_engine.cache_path(" Привет ") == tts_engine.cache_path("привет"), \
+        "кэш зависит от регистра и пробелов"
+    assert tts_engine.cache_path("привет") != tts_engine.cache_path("пока"), \
+        "разные фразы попали в один файл кэша"
+
+    speech = tts_engine.Speech(play=False)      # синтез без звука
+    try:
+        if not speech.enabled:
+            assert speech.say("привет") is False, "без пакета say() не должен врать"
+            events = speech.pop_events()
+            assert any(level == "WARN" and theme.TTS_MISSING in text
+                       for level, text in events), "нет понятного сообщения вместо движка"
+            return "pyttsx3 нет: окно получает подсказку, а не трейсбек"
+
+        assert speech.say("привет") is True, "движок есть, а фраза не принята"
+        assert speech.wait(20.0), "синтез не завершился за 20 с"
+        assert speech.errors == 0, f"ошибок синтеза: {speech.errors}"
+        assert speech.count == 1, f"озвучено фраз: {speech.count}"
+
+        path = tts_engine.cache_path("привет")
+        assert path.is_file() and path.stat().st_size > 1024, "wav не попал в кэш"
+        size_kb = path.stat().st_size / 1024
+        return f"pyttsx3 синтезировал «привет» в кэш ({size_kb:.0f} КБ)"
+    finally:
+        speech.close()
+
+
+def test_tts_nonblocking() -> str:
+    """Речь идёт своим потоком: вызов из GUI мгновенный, кадры не встают.
+
+    Если бы синтез шёл в потоке окна, первая фраза подвесила бы интерфейс на
+    время инициализации SAPI — на этой машине это заметные сотни миллисекунд.
+    """
+    speech = tts_engine.Speech(play=False)
+    model = PlotModel(n_points=256, distortion=0)
+    model.generate("Random")
+    try:
+        if not speech.enabled:
+            start = time.perf_counter()
+            speech.say("проверка")
+            call_ms = (time.perf_counter() - start) * 1000.0
+            assert call_ms < tts_engine.CALL_BUDGET_MS, (
+                f"без движка say() занял {call_ms:.1f} мс"
+            )
+            return "движка нет: вызов всё равно мгновенный"
+
+        start = time.perf_counter()
+        assert speech.say("проверка неблокирующей работы") is True
+        call_ms = (time.perf_counter() - start) * 1000.0
+        assert call_ms < tts_engine.CALL_BUDGET_MS, (
+            f"say() занял {call_ms:.1f} мс при бюджете {tts_engine.CALL_BUDGET_MS:.0f} мс"
+        )
+
+        # Пока поток речи занят, GUI-поток успевает считать кадры: если бы
+        # синтез шёл здесь же, этот цикл не выполнился бы вовсе.
+        frames, worst = 0, 0.0
+        deadline = time.perf_counter() + 20.0
+        while speech.count + speech.errors == 0 and time.perf_counter() < deadline:
+            t0 = time.perf_counter()
+            model.advance(0.05)
+            model.payload()
+            worst = max(worst, (time.perf_counter() - t0) * 1000.0)
+            frames += 1
+            time.sleep(0.005)
+        assert speech.count == 1, "фраза так и не озвучилась"
+
+        assert frames > 0, "окно не успело ни одного кадра за время речи"
+        assert worst < 100.0, f"кадр занял {worst:.1f} мс, пока шла речь"
+
+        # 0 % искажения — инвариант: речь не смеет трогать ни данные, ни кадр.
+        rms, peak = model.payload().diff_stats()
+        assert rms == 0.0 and peak == 0.0, f"речь внесла разницу: {rms}, {peak}"
+        return (f"say() {call_ms:.1f} мс, за время речи {frames} кадров, "
+                f"худший {worst:.1f} мс, ряд при 0 % не тронут")
+    finally:
+        speech.close()
+
+
 def main() -> int:
     check("DPI монитора", test_dpi_info)
     check("Sine это синус", test_sine_is_sine)
@@ -419,6 +506,8 @@ def main() -> int:
     check("реестр методов", test_metric_registry)
     check("методы различают сигналы", test_metrics_discriminate)
     check("таблица методов", test_metrics_table)
+    check("речь: движок и подсказка", test_tts_available)
+    check("речь: не блокирует окно", test_tts_nonblocking)
 
     width = max(len(n) for _, n, _ in results)
     print()

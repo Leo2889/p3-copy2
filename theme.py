@@ -52,6 +52,25 @@ BTN_LOGS = "Папка логов"
 BTN_LIVE = "В браузере (живой)"
 CHK_STRESS = "Стресс-тест (авто-перерисовка)"
 
+# --- речь (TTS) ---------------------------------------------------------
+SEC_TTS = "РЕЧЬ (TTS)"
+TTS_ROW_STATUS = "Движок"
+BTN_TTS = "Озвучить"
+CHK_TTS_EVENTS = "Озвучивать события графика"
+TTS_DEFAULT = "привет"
+TTS_HINT = "Ctrl+Enter — озвучить введённое"
+TTS_READY = "pyttsx3 готов"
+TTS_MISSING = "pyttsx3 не установлен · pip install -r requirements.txt"
+TTS_SPEAKING = "говорит…"
+TTS_EMPTY = "Пустая строка — нечего озвучивать"
+TTS_SAID = "Озвучено: {text}"
+TTS_FAIL = "Синтез не удался: {error}"
+TTS_EVENTS_ON = "Озвучка событий включена: сигнал при переключении, разница при паузе"
+TTS_EVENTS_OFF = "Озвучка событий выключена"
+TTS_EVENT_KIND = "Сигнал {kind}"
+TTS_EVENT_DIFF = "Разница: RMS {rms:.3f}, пик {peak:.3f}"
+TTS_EVENT_NO_DIFF = "Кадра ещё нет"
+
 HINT_CLIP = "clip = ON · линия ограничена рамкой axes"
 
 
