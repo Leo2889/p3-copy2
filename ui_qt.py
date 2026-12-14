@@ -413,6 +413,11 @@ class QtCompareWindow(QMainWindow):
         self.chk_tts_events.toggled.connect(self._on_tts_events)
         grid.addWidget(self.chk_tts_events, base + 3, 0, 1, 2)
 
+        # Речь → график: громкость фразы становится формой искажения.
+        self.chk_tts_voice = QCheckBox(ui_common.TTS_VOICE)
+        self.chk_tts_voice.toggled.connect(self._on_tts_voice)
+        grid.addWidget(self.chk_tts_voice, base + 4, 0, 1, 2)
+
         # --- итоги сессии ------------------------------------------------
         for sec in ui_common.BOTTOM_SECTIONS:
             _body, grid = self._card(lay, sec.title)
@@ -545,6 +550,25 @@ class QtCompareWindow(QMainWindow):
     def _on_tts_events(self, enabled: bool) -> None:
         self._log("INFO", theme.TTS_EVENTS_ON if enabled else theme.TTS_EVENTS_OFF)
 
+    @pyqtSlot(bool)
+    def _on_tts_voice(self, enabled: bool) -> None:
+        """Галочка «искажение по речи»: включить/выключить контур фразы."""
+        envelope = self.speech.envelope if enabled else None
+        self.ctrl.set_voice_envelope(envelope)   # view → render_request → кадр
+        if enabled and envelope is None:
+            self._log("INFO", theme.TTS_VOICE_WAIT)
+        elif enabled and self.ctrl.model.distortion <= 0.0:
+            self._log("WARN", theme.TTS_VOICE_ZERO)
+        else:
+            self._log("INFO", theme.TTS_VOICE_ON if enabled else theme.TTS_VOICE_OFF)
+
+    def _apply_voice(self) -> None:
+        """Новая фраза → её контур громкости становится шумом на графике."""
+        envelope = self.speech.pop_envelope()
+        if envelope is None or not self.chk_tts_voice.isChecked():
+            return
+        self.ctrl.set_voice_envelope(envelope)   # контур → шум → кадр
+
     def _speak_event(self, phrase: str) -> None:
         """Озвучка события — только если флажок включён."""
         if not self.chk_tts_events.isChecked():
@@ -558,6 +582,7 @@ class QtCompareWindow(QMainWindow):
             return
         for level, message in self.speech.pop_events():
             self._log(level, message)
+        self._apply_voice()
         self._labels["tts"].setText(theme.TTS_SPEAKING if self.speech.is_speaking
                                     else tts_engine.status_text())
 

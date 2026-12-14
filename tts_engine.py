@@ -34,6 +34,7 @@ import re
 import sys
 import threading
 import time
+import wave
 from collections import deque
 from pathlib import Path
 
@@ -41,6 +42,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import numpy as np
 from loguru import logger
 
 import theme
@@ -82,6 +84,47 @@ def cache_path(text: str) -> Path:
     """Путь кэша для фразы. Хеш, а не имя файла: текст бывает кириллицей."""
     key = hashlib.sha1(normalize(text).lower().encode("utf-8")).hexdigest()[:16]
     return CACHE_DIR / f"{key}.wav"
+
+
+#: Сколько бинов в контуре громкости. 256 точек на фразу хватает: слоги
+#: видны, а буфер ряда (до 16 384 точек) интерполируется по ним без затрат.
+ENV_BINS = 256
+
+
+def envelope_from_wav(path, bins: int = ENV_BINS) -> np.ndarray | None:
+    """Контур громкости wav: 0…1 по бинам, 1 — самый громкий слог.
+
+    Читается стандартным ``wave`` без внешних библиотек: файл пишет сам
+    движок (16-бит PCM), поэтому формат известен. Тишина между слогами даёт
+    почти нули, и на графике в этих местах шум пропадает.
+    """
+    try:
+        with wave.open(str(path), "rb") as wav:
+            channels = wav.getnchannels()
+            width = wav.getsampwidth()
+            frames = wav.readframes(wav.getnframes())
+    except (OSError, wave.Error, EOFError):
+        return None
+    if width != 2 or not frames:
+        return None
+    data = np.frombuffer(frames, dtype="<i2").astype(np.float64)
+    if channels > 1:
+        data = data.reshape(-1, channels).mean(axis=1)
+    # Срезаем тишину по краям: движок пишет wav с длинным хвостом, и без
+    # обрезки фраза занимала бы треть строки, а остальное было бы немым.
+    loud = np.flatnonzero(np.abs(data) > 0.01 * float(np.abs(data).max() or 1.0))
+    if loud.size > 2:
+        data = data[loud[0] : loud[-1] + 1]
+    if data.size < bins:
+        bins = max(1, data.size)
+    # RMS по равным кускам — та же величина, что меряет «уровень» звука.
+    parts = np.array_split(data, bins)
+    rms = np.array([float(np.sqrt(np.mean(part * part))) if part.size else 0.0
+                    for part in parts])
+    peak = float(rms.max()) if rms.size else 0.0
+    if peak <= 0.0:
+        return None
+    return np.clip(rms / peak, 0.0, 1.0)
 
 
 def kind_phrase(kind: str) -> str:
@@ -129,6 +172,8 @@ class Speech:
         self._errors = 0
         self._last = ""
         self._warned = False
+        self._envelope: np.ndarray | None = None
+        self._pending: np.ndarray | None = None
         if not self._silent:
             self._thread = threading.Thread(target=self._loop, name="tts", daemon=True)
             self._thread.start()
@@ -159,6 +204,21 @@ class Speech:
     @property
     def last_text(self) -> str:
         return self._last
+
+    @property
+    def envelope(self) -> np.ndarray | None:
+        """Контур громкости последней фразы (0…1) или None, если ещё молчали."""
+        return self._envelope
+
+    def pop_envelope(self) -> np.ndarray | None:
+        """Отдать контур новой фразы один раз — его забирает окно в своём таймере.
+
+        Один раз, а не на каждом опросе: пересчёт всего ряда на каждый тик
+        таймера — лишняя работа ради того же результата.
+        """
+        with self._lock:
+            env, self._pending = self._pending, None
+        return env
 
     def pop_events(self) -> list[tuple[str, str]]:
         """Забрать накопленные события (GUI-поток, из таймера окна)."""
@@ -297,6 +357,13 @@ class Speech:
             self._speaking = True
         try:
             path = self._synth(phrase)
+            # Контур отдаём окну до проигрывания: пока фраза звучит, окно уже
+            # перестраивает шум по её громкости, и график «дышит» вместе с речью.
+            env = envelope_from_wav(path)
+            if env is not None:
+                with self._lock:
+                    self._envelope = env
+                    self._pending = env
             if self._play_enabled and not self._play(path):
                 self._say_direct(phrase)
             self._count += 1

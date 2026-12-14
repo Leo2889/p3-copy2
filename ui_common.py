@@ -90,5 +90,8 @@ TTS_DEFAULT = theme.TTS_DEFAULT
 TTS_BUTTON = theme.BTN_TTS
 TTS_HINT = theme.TTS_HINT
 
+#: Галочка «искажение по речи»: речь задаёт форму шума, а не только звучит.
+TTS_VOICE = theme.CHK_TTS_VOICE
+
 #: Периоды авто-перерисовки — один список на три окна вместо трёх копий.
 SPEED_CHOICES: tuple[str, ...] = ("60 мс", "100 мс", "200 мс", "350 мс", "500 мс", "1000 мс")

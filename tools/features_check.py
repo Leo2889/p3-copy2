@@ -490,6 +490,77 @@ def test_tts_nonblocking() -> str:
         speech.close()
 
 
+# ------------------------------------------------- речь → форма искажения
+def test_voice_envelope_shape() -> str:
+    """Контур фразы задаёт форму шума: 0 — тишина между слогами, 1 — громкий слог.
+
+    Проверяем не «шум изменился», а именно предсказуемую форму: в нулевой
+    половине контура шума нет вовсе, в единичной — разброс равен проценту
+    искажения. Выключенный контур возвращает ровный шум, а 0 % остаётся
+    растянутым нулём независимо от речи.
+    """
+    series = dm.GrowingSeries("Sine", n=1024, max_factor=1, distortion=50.0)
+    series.append(1024)
+    flat = series.y[: series.size] - series.clean[: series.size]
+
+    envelope = np.concatenate([np.zeros(32), np.ones(32)])
+    assert series.set_voice_envelope(envelope) is True, "контур не принят"
+    shaped = series.y[: series.size] - series.clean[: series.size]
+    half = series.size // 2
+    quiet = float(np.max(np.abs(shaped[: half // 2])))
+    loud = float(np.std(shaped[half:]))
+    assert quiet == 0.0, f"в тихой половине фразы остался шум {quiet:.3f}"
+    assert abs(loud - 0.5) < 0.08, f"в громкой половине разброс {loud:.3f}, ждали ~0.5"
+    assert not np.allclose(shaped, flat), "контур не изменил шум"
+
+    series.set_voice_envelope(None)
+    restored = series.y[: series.size] - series.clean[: series.size]
+    assert np.allclose(restored, flat, atol=1e-9), "без речи шум не вернулся к ровному"
+
+    series.set_voice_envelope(envelope)
+    series.set_distortion(0.0)
+    assert np.array_equal(series.y[: series.size], series.clean[: series.size]), \
+        "при 0 % речь добавила шум"
+    return (f"тихо {quiet:.3f}, громко {loud:.2f} (σ=0.5), "
+            f"без речи RMS {float(np.std(restored)):.2f}, 0 % — ровно оригинал")
+
+
+def test_voice_envelope_storage() -> str:
+    """Контур из wav: 256 бинов 0…1, отдаётся окну один раз, без движка — None."""
+    assert tts_engine.envelope_from_wav(Path("нет-такого-файла.wav")) is None, \
+        "для отсутствующего файла контур должен быть None"
+
+    speech = tts_engine.Speech(play=False)
+    try:
+        if not speech.enabled:
+            assert speech.pop_envelope() is None, "без движка контура быть не может"
+            return "pyttsx3 нет: контур не придумывается"
+
+        assert speech.pop_envelope() is None, "контур появился до первой фразы"
+
+        assert speech.say("привет") is True, "фраза не принята"
+        assert speech.wait(20.0), "синтез не завершился за 20 с"
+        envelope = speech.pop_envelope()
+        assert envelope is not None, "после фразы не появился контур"
+        assert envelope.size == tts_engine.ENV_BINS, f"бинов {envelope.size}"
+        assert float(envelope.min()) >= 0.0 and float(envelope.max()) <= 1.0, "контур вне 0…1"
+        assert float(envelope.max()) > 0.5, "в контуре нет громкого слога"
+        assert float(envelope.min()) < 0.2, "в контуре нет тишины между слогами"
+        assert speech.pop_envelope() is None, "один и тот же контур отдан дважды"
+
+        # Новая фраза — новый контур: окно не должно получать прошлую форму.
+        speech.say("раз два три, проверка контура")
+        assert speech.wait(20.0), "второй синтез не завершился"
+        second = speech.pop_envelope()
+        assert second is not None and not np.array_equal(second, envelope), \
+            "вторая фраза не принесла свой контур"
+        assert speech.envelope is second, "свойство envelope не показывает последний контур"
+        return (f"{second.size} бинов, {float(second.min()):.2f}…{float(second.max()):.2f}, "
+                f"каждая фраза — свой контур, отдаётся один раз")
+    finally:
+        speech.close()
+
+
 def main() -> int:
     check("DPI монитора", test_dpi_info)
     check("Sine это синус", test_sine_is_sine)
@@ -508,6 +579,8 @@ def main() -> int:
     check("таблица методов", test_metrics_table)
     check("речь: движок и подсказка", test_tts_available)
     check("речь: не блокирует окно", test_tts_nonblocking)
+    check("речь → форма шума", test_voice_envelope_shape)
+    check("речь → контур фразы", test_voice_envelope_storage)
 
     width = max(len(n) for _, n, _ in results)
     print()

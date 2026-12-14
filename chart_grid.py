@@ -362,12 +362,13 @@ class ChartGrid:
 
         rms, peak = payload.diff_stats() if payload.y_clean is not None else (0.0, 0.0)
         tail = f"{n:,} точек в кадре".replace(",", " ")
+        noise = "шум по речи" if getattr(payload, "voice", False) else "шум"
 
         violations = 0
         if self.mode == MODE_THREE:
             self.line_dist.set_data(x, y)
             self._limits(self.ax_dist, xlim, ylim)
-            self._title(self.ax_dist, f"{kind} · искажение · {tail}")
+            self._title(self.ax_dist, f"{kind} · искажение ({noise}) · {tail}")
             violations += check_bounds(xlim, ylim, x, y)
 
             self.line_orig.set_data(x, clean)
@@ -386,7 +387,7 @@ class ChartGrid:
             self.line_main_dist.set_data(x, y)
             self._limits(self.ax_main, xlim, ylim)
             self._title(self.ax_main,
-                        f"{kind} · оригинал и искажение · {tail} · Δ RMS {_fmt(rms)}")
+                        f"{kind} · оригинал и искажение ({noise}) · {tail} · Δ RMS {_fmt(rms)}")
             violations += check_bounds(xlim, ylim, x, clean)
             violations += check_bounds(xlim, ylim, x, y)
 

@@ -206,6 +206,10 @@ class GrowingSeries:
         #: y = clean + σ · noise. При 0 % шум вычитается полностью, и разница
         #: на третьем графике — ровные нули, а не остатки прежнего шума.
         self.noise = np.empty(self.capacity, dtype=np.float64)
+        #: Контур громкости сказанной фразы (0…1, длина — число бинов).
+        #: ``None`` — речи нет, шум ровный по всему ряду. При нём шум
+        #: умножается на контур: где фраза громче, там и размах больше.
+        self.envelope: np.ndarray | None = None
         self.size = 0
         self.dx = (X_MAX - X_MIN) / (self.n0 - 1)
 
@@ -287,17 +291,62 @@ class GrowingSeries:
         return step
 
     def _remix(self, i0: int, i1: int) -> None:
-        """Пересобирает участок: ``y = clean + σ · noise``.
+        """Пересобирает участок: ``y = clean + σ · noise · контур речи``.
 
         Один и тот же шум масштабируется процентом, поэтому ряд ведёт себя
         предсказуемо: 0 % — чистая копия оригинала, 20 % — ровно пятая часть
         амплитуды, 200 % — вдвое больше.
+
+        Если задан контур речи, шум дополнительно умножается на него: это
+        громкость сказанного слова по позициям ряда (0 — тишина между слогами,
+        1 — самый громкий слог). Процент остаётся верхней границей размаха,
+        поэтому при 0 % речь ничего не добавляет: ``y`` — ровно ``clean``.
         """
         sigma = distortion_sigma(self.distortion)
         if sigma <= 0.0:
             self.y[i0:i1] = self.clean[i0:i1]
-        else:
+            return
+        envelope = self._envelope_at(i0, i1)
+        if envelope is None:
             self.y[i0:i1] = self.clean[i0:i1] + sigma * self.noise[i0:i1]
+        else:
+            self.y[i0:i1] = (
+                self.clean[i0:i1] + sigma * self.noise[i0:i1] * envelope
+            )
+
+    def _envelope_at(self, i0: int, i1: int) -> np.ndarray | None:
+        """Контур речи для индексов ``i0…i1``: фраза длиной в базовое окно.
+
+        Фраза растянута на ``n0`` точек — столько, сколько видно в кадре при
+        масштабе 1×, — и повторяется дальше. Привязано к номеру точки в
+        буфере, а не к ``x``: после прокрутки ``x`` пересобирается от нуля,
+        и контур «прыгал» бы по экрану.
+        """
+        env = self.envelope
+        if env is None or env.size == 0:
+            return None
+        period = max(1, self.n0)
+        idx = (np.arange(i0, i1, dtype=np.float64) % period) / max(1, period - 1)
+        bins = np.linspace(0.0, 1.0, env.size)
+        return np.interp(idx, bins, env)
+
+    def set_voice_envelope(self, envelope) -> bool:
+        """Включает/выключает контур речи как форму искажения.
+
+        ``envelope`` — массив 0…1 (или ``None``). Возвращает True, если контур
+        принят. Процент искажения при этом не меняется: 0 % так и остаётся
+        нулём, а при 25 % громкость фразы решает, где шум будет полным,
+        а где его почти нет.
+        """
+        if envelope is None:
+            self.envelope = None
+        else:
+            arr = np.asarray(envelope, dtype=np.float64).ravel()
+            if arr.size == 0 or not np.all(np.isfinite(arr)):
+                return False
+            self.envelope = np.clip(arr, 0.0, 1.0)
+        self._remix(0, self.size)
+        return True
 
     def set_distortion(self, percent: float) -> float:
         """Меняет искажение для всего ряда. Возвращает применённое значение.

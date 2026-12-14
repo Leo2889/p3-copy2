@@ -306,7 +306,7 @@ python -m ui_qt --distortion 50 --points 2048        :: половина амп�
 
 python tools/smoke_test.py                           :: 7 проверок ядра
 python tools/smoke_test.py --gui                     :: + пробный запуск трёх окон по 4 с
-python tools/features_check.py                       :: 10 проверок новых функций
+python tools/features_check.py                       :: 19 проверок новых функций
 python tools/interactive_check.py                    :: все три библиотеки рисуют HTML?
 python tools/soak_test.py --duration 60 --fps 10     :: нагрузка без GUI
 ```
@@ -788,7 +788,7 @@ File → Remux Recordings в mp4.
 ```bat
 python tools/smoke_test.py --gui     :: 10 проверок: ядро + пробный запуск трёх окон
 python tools/growth_check.py         :: 22 проверки режима роста: стыки, шаг, границы
-python tools/features_check.py       :: 10 проверок новых функций (DPI, Sine, шум, живой график)
+python tools/features_check.py       :: 19 проверок новых функций (DPI, Sine, шум, живой график, речь)
 python tools/interactive_check.py    :: plotly/bokeh/altair рисуют HTML
 python run.py --reload 10            :: перезагрузка модуля 10 раз подряд
 python run.py --ml-compare           :: метрики похожести на эталоне
